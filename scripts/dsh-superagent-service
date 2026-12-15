@@ -1,0 +1,33 @@
+#!/bin/sh
+# Launch one DSH profile for a service manager, logging each run to its own file under .artifacts.
+#
+# A single append target mixes every run's launch URL — so a stale token looks like the current one — and a write
+# interrupted by a crash can leave NUL bytes that make the file unreadable as text. Naming each run's log like the ones
+# scripts/dsh-superagent writes keeps `scripts/dsh-superagent url` and its log pruning working for both launch paths.
+#
+# Usage: dsh-superagent-service <profile>
+set -eu
+
+profile="${1:-superagent}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+artifacts="$root/.artifacts"
+mkdir -p "$artifacts"
+umask 077
+
+stamp="$(date +%Y%m%d-%H%M%S)"
+log="$artifacts/dsh-superagent-${profile}-${stamp}-$$.log"
+: > "$log"
+
+# Keep the newest 20 logs of this profile, matching KEEP_LOGS in scripts/dsh-superagent.
+ls -1t "$artifacts"/dsh-superagent-"${profile}"-*.log 2>/dev/null | tail -n +21 | while IFS= read -r old; do
+    rm -f -- "$old"
+done
+
+dsh="$(command -v dsh || true)"
+if [ -z "$dsh" ]; then
+    echo "dsh is not on PATH" >&2
+    exit 1
+fi
+
+# `exec` keeps this PID, so the log name and service.pid-style accounting identify the DSH process itself.
+exec "$dsh" --profile "$profile" --no-open >> "$log" 2>&1

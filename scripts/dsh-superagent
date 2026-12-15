@@ -4,6 +4,10 @@
 `status`, `start`, and `restart` exit 0 while the service runs normally; 1 when it is stopped, duplicated, unreachable, or
 reporting a runtime error, which `restart` may fix; 2 when it runs while a component such as a Source reports an error;
 and 3 when it runs and waits for setup. A restart fixes neither 2 nor 3: they need a person.
+
+`url` prints the launch URL of the running process. DSH mints that URL's token per process start, so a bookmark from an
+earlier run answers "authentication required"; the printed URL (or, after opening it once, the clean address for the same
+host and port) is the one that works.
 """
 
 import argparse
@@ -153,12 +157,65 @@ def stop(args, intentional=True):
     print('dsh-superagent stopped. Automatic recovery is paused until start/restart.' if intentional else 'dsh-superagent stopped.')
 
 
+def log_name(profile):
+    """Return the pattern of the per-run logs this script and its service launcher write for `profile`."""
+    return re.compile(re.escape(f'dsh-superagent-{profile}-') + r'\d{8}-\d{6}-\d+\.log')
+
+
 def prune_logs(profile):
     """Retain only the newest `KEEP_LOGS` log files for `profile`."""
-    name = re.compile(re.escape(f'dsh-superagent-{profile}-') + r'\d{8}-\d{6}-\d+\.log')
+    name = log_name(profile)
     logs = sorted((path for path in ARTIFACTS.iterdir() if name.fullmatch(path.name)), key=lambda path: path.stat().st_mtime)
     for path in logs[:-KEEP_LOGS]:
         path.unlink(missing_ok=True)
+
+
+def service_logs(profile):
+    """Return the logs for `profile`, newest first: per-run logs of this script and its launcher, then any earlier fixed-name log."""
+    name = log_name(profile)
+    per_run = [path for path in ARTIFACTS.iterdir() if name.fullmatch(path.name)]
+    legacy = [path for path in ARTIFACTS.glob(f'dsh-superagent-{profile}-*.log') if not name.fullmatch(path.name)]
+    newest = lambda path: path.stat().st_mtime
+    return sorted(per_run, key=newest, reverse=True) + sorted(legacy, key=newest, reverse=True)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a redirect as its own response, so probing a launch URL never follows its cookie-less target."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def launch_url(args):
+    """Print the newest launch URL whose token the running service accepts.
+
+    DSH mints the token per process start, so a URL from an earlier run is dead. Each candidate is probed, newest token
+    first: DSH answers a valid one with a redirect and an invalid one with 401. Reading the logs rather than assuming a
+    single line keeps this working across restarts and across the fixed-name log earlier releases appended to.
+    """
+    opener = urllib.request.build_opener(NoRedirect)
+    candidates = 0
+    for log in service_logs(args.profile):
+        # Read bytes: a log truncated mid-write can hold NULs, which text decoding and grep refuse.
+        tokens = re.findall(rb'dsh web: (https?://[^\s]+?/)\?token=([A-Za-z0-9_\-]+)', log.read_bytes())
+        for origin, token in reversed(tokens):
+            candidates += 1
+            url = origin.decode() + '?token=' + token.decode()
+            try:
+                with opener.open(urllib.request.Request(url), timeout=3) as response:
+                    if response.status < 400:
+                        print(url)
+                        return 0
+            except urllib.error.HTTPError as error:
+                # A valid token answers 303 (or 200 for an index that needs no redirect); anything else is stale.
+                if 200 <= error.code < 400:
+                    print(url)
+                    return 0
+            except OSError:
+                continue
+    if not candidates:
+        raise RuntimeError(f'No launch URL in the logs for profile {args.profile}; start the service first.')
+    raise RuntimeError('No logged launch URL is accepted; restart the service to mint a new one.')
 
 
 def start(args):
@@ -213,7 +270,7 @@ def start(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['start', 'stop', 'restart', 'status'])
+    parser.add_argument('action', choices=['start', 'stop', 'restart', 'status', 'url'])
     parser.add_argument('--profile', default=os.environ.get('DSH_SUPERAGENT_PROFILE') or 'superagent',
                         help='DSH profile that loads dsh-superagent; its tmux session is dsh-<profile>.')
     parser.add_argument('--url', default=os.environ.get('DSH_SUPERAGENT_URL') or 'http://127.0.0.1:3082',
@@ -239,6 +296,8 @@ def main():
             return 0
         if args.action == 'status':
             return status(args)
+        if args.action == 'url':
+            return launch_url(args)
         if args.action in ('stop', 'restart'):
             # Only a stop keeps automatic recovery off; a restart whose stop timed out leaves it on.
             stop(args, intentional=args.action == 'stop')

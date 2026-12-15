@@ -110,6 +110,8 @@ scripts/dsh-superagent status
 
 `status` prints process ids, health and setup problems. For a different profile or port, use `--profile` and `--url`, or set `DSH_SUPERAGENT_PROFILE` and `DSH_SUPERAGENT_URL`.
 
+`url` prints the address that opens the web panel of the running process. DSH mints the token in that address per process start, so a saved address from an earlier run answers "dsh web authentication required". Open the printed address once: it sets a cookie for that host and port, after which the clean address works for thirty days. Keep the same host name, because the cookie belongs to it.
+
 `status`, `start` and `restart` exit with one of four codes:
 
 | Code | Meaning |

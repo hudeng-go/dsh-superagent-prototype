@@ -132,6 +132,31 @@ it('keeps only the newest logs it wrote for the profile', async () => {
   expect(logs.filter(name => name.startsWith('dsh-superagent-other-'))).toHaveLength(25)
   expect(logs).toContain('dsh-superagent-20260901-000000-1.log')
 }, 20_000)
+it('prints the launch URL whose token the running service accepts, ignoring tokens of earlier runs', async () => {
+  // A mock web server accepts one token with the redirect DSH sends and refuses the rest the way DSH refuses them.
+  const accepted = 'good-token'
+  server = createServer((request, response) => {
+    const token = new URL(request.url ?? '/', 'http://dsh.invalid').searchParams.get('token')
+    if (token === accepted) { response.writeHead(303, { location: './' }).end(); return }
+    response.writeHead(401, { 'content-type': 'text/plain' }).end('dsh web authentication required\n')
+  })
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/`
+  mkdirSync(join(root, '.artifacts'), { recursive: true })
+  // An older run's log has only its own dead token; the newest log has a stale token before the live one.
+  writeFileSync(join(root, '.artifacts', 'dsh-superagent-superagent-20260901-000000-1.log'),
+    `dsh web: ${url}?token=dead-token\n`)
+  writeFileSync(join(root, '.artifacts', 'dsh-superagent-superagent-20260902-000000-2.log'),
+    `dsh web: ${url}?token=older-token\nremote-bridge: noise\ndsh web: ${url}?token=${accepted}\n`)
+  expect(await run('url')).toMatchObject({ code: 0, stdout: `${url}?token=${accepted}\n` })
+  // A token from a fixed-name log earlier releases appended to is still found, probed newest first.
+  writeFileSync(join(root, '.artifacts', 'dsh-superagent-superagent-systemd.log'),
+    `dsh web: ${url}?token=dead-old-token\n`)
+  expect(await run('url')).toMatchObject({ code: 0, stdout: `${url}?token=${accepted}\n` })
+  // With no log at all the answer says so rather than printing a dead address.
+  rmSync(join(root, '.artifacts'), { recursive: true, force: true })
+  expect(await run('url')).toMatchObject({ code: 1, stderr: expect.stringContaining('No launch URL in the logs') })
+}, 20_000)
 it('reports a service whose Feishu bot setup could not check as running, and reads an answer with keys missing', async () => {
   processes(service(sleeper()))
   const feishu = { health: { runtime: { state: 'ready', detail: '' }, feishu: { state: 'paused', detail: '' } },
